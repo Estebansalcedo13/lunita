@@ -1,6 +1,6 @@
 import * as db from './data.js';
 import { SOUNDS, playSound, unlockAudio, setSoundOverrides } from './sounds.js';
-import { parseStory, ReadAlong, Narrator, speechSupported, ttsSupported } from './reader.js';
+import { parseStory, ReadAlong, Narrator, AudioNarrator, loadNarration, speechSupported, ttsSupported } from './reader.js';
 
 const $app = document.getElementById('app');
 const $tabbar = document.getElementById('tabbar');
@@ -268,7 +268,7 @@ async function renderReader(slug) {
   const s = state.stories.find(x => x.slug === slug);
   if (!s) { $app.innerHTML = `<div class="wrap empty-state"><div class="big">🙈</div><p>No encontramos este cuento.</p><a class="btn primary" href="#/">Volver</a></div>`; return; }
 
-  const content = s.content || await db.getStoryContent(slug);
+  const [content, narration] = await Promise.all([s.content || db.getStoryContent(slug), loadNarration(slug)]);
   if (location.hash.indexOf(encodeURIComponent(slug)) < 0) return; // el usuario ya navegó a otro sitio
   if (!content) { $app.innerHTML = `<div class="wrap empty-state"><p>No se pudo cargar el cuento.</p></div>`; return; }
   s.content = content;
@@ -304,7 +304,7 @@ async function renderReader(slug) {
     <div class="the-end" id="end" hidden>
       <div class="big">🌟</div>
       <h2>¡Fin!</h2>
-      <p>¡Qué bien lo habéis leído!</p>
+      <p>¡Qué bien lo leyeron!</p>
       <div class="end-actions">
         <button class="btn ghost" data-act="restart">Leer otra vez</button>
         <a class="btn primary" href="#/">Más cuentos</a>
@@ -421,18 +421,22 @@ async function renderReader(slug) {
     try { ra.start(); paint(pos, pos); follow(); } catch { toast('No se pudo iniciar el micrófono'); stopAll(); }
   }
 
-  function startTts() {
-    if (!ttsSupported) { toast('Tu navegador no puede leer en voz alta'); return; }
+  function startTts(useRecorded = !!narration) {
+    if (!useRecorded && !ttsSupported) { toast('Tu navegador no puede leer en voz alta'); return; }
     stopAll();
     if (finished || pos >= total) restart();
     mode = 'tts'; ttsBtn.classList.add('active');
-    status('Leyendo para ti… 📖');
-    nar = new Narrator({
+    status('Leyendo para ti… 🌙');
+    const opts = {
       paras: model.paras, words: model.words, rate: state.rate,
       getPos: () => pos,
       onWord: i => setPos(i),
-      onDone: () => { setPos(total); finish(); },
-    });
+      onDone: failed => {
+        if (failed) { startTts(false); return; } // sin audio grabado → voz del dispositivo
+        setPos(total); finish();
+      },
+    };
+    nar = useRecorded ? new AudioNarrator({ ...opts, slug, data: narration }) : new Narrator(opts);
     nar.start();
     paint(pos, pos); follow();
   }

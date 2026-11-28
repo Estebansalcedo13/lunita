@@ -130,10 +130,14 @@ export class Narrator {
     this.active = false; this.token = 0;
   }
 
+  // Respaldo para cuentos sin narración grabada: prefiere voces naturales/femeninas.
   static pickVoice() {
     const vs = W.speechSynthesis ? speechSynthesis.getVoices() : [];
     const es = vs.filter(v => v.lang && v.lang.toLowerCase().startsWith('es'));
-    return es.find(v => v.localService) || es[0] || null;
+    const score = v => (/natural|neural|online/i.test(v.name) ? 4 : 0) +
+      (/salom|dalia|paulina|m[oó]nica|elvira|sabina|helena|paloma|google/i.test(v.name) ? 2 : 0) +
+      (/419|MX|CO|US/i.test(v.lang) ? 1 : 0);
+    return es.sort((a, b) => score(b) - score(a))[0] || null;
   }
 
   start() {
@@ -159,8 +163,8 @@ export class Narrator {
     const from = pos > p.start && pos < p.end ? pos : p.start;
     const offset = this.words[from].char;
     const u = new SpeechSynthesisUtterance(p.plain.slice(offset));
-    u.lang = 'es-ES'; u.rate = this.rate;
-    const v = Narrator.pickVoice(); if (v) u.voice = v;
+    u.lang = 'es-419'; u.rate = this.rate * 0.95; u.pitch = 0.95;
+    const v = Narrator.pickVoice(); if (v) { u.voice = v; u.lang = v.lang; }
     u.onboundary = (e) => {
       if (tok !== this.token || (e.name && e.name !== 'word')) return;
       const ci = e.charIndex + offset;
@@ -174,5 +178,73 @@ export class Narrator {
       setTimeout(() => this._speak(pi + 1, tok), 450);
     };
     speechSynthesis.speak(u);
+  }
+}
+
+/** Carga la narración grabada (audio/<slug>/timings.json) si existe. */
+export async function loadNarration(slug) {
+  try {
+    const r = await fetch(`audio/${encodeURIComponent(slug)}/timings.json`);
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+
+/**
+ * Narrador con voz grabada (natural). Reproduce un mp3 por párrafo y usa los
+ * tiempos de cada palabra para resaltar el texto y disparar los efectos
+ * justo cuando termina la palabra.
+ */
+export class AudioNarrator {
+  constructor({ slug, data, paras, words, getPos, onWord, onDone, rate = 0.9 }) {
+    Object.assign(this, { slug, data, paras, words, getPos, onWord, onDone });
+    this.speed = Math.max(0.7, Math.min(1.3, rate / 0.9)); // "Normal" = velocidad grabada
+    this.audio = new Audio();
+    this.audio.preload = 'auto';
+    this.active = false; this.token = 0; this.raf = 0;
+  }
+
+  start() {
+    this.active = true;
+    const tok = ++this.token;
+    const pos = this.getPos();
+    const startPara = pos < this.words.length ? this.words[pos].p : this.paras.length;
+    this._play(startPara, tok);
+  }
+
+  stop() {
+    this.active = false; this.token++;
+    cancelAnimationFrame(this.raf);
+    this.audio.pause();
+  }
+
+  _play(pi, tok) {
+    if (!this.active || tok !== this.token) return;
+    const p = this.paras[pi], t = this.data.paras[pi];
+    if (!p) { this.active = false; this.onDone(); return; }
+    if (!t || !p.words.length) { this.onWord(p.end); this._play(pi + 1, tok); return; }
+
+    const a = this.audio;
+    const pos = this.getPos();
+    const local = pos > p.start && pos < p.end ? pos - p.start : 0;
+    a.src = `audio/${encodeURIComponent(this.slug)}/${t.file}` + (local ? `#t=${Math.max(0, t.start[local] - 0.05)}` : '');
+    a.playbackRate = this.speed;
+    a.onloadedmetadata = () => { if (local) a.currentTime = Math.max(0, t.start[local] - 0.05); };
+    a.onended = () => {
+      if (tok !== this.token) return;
+      cancelAnimationFrame(this.raf);
+      this.onWord(p.end);
+      setTimeout(() => this._play(pi + 1, tok), 700); // pausa tranquila entre párrafos
+    };
+    a.play().catch(() => { if (tok === this.token) { this.active = false; this.onDone(true); } });
+
+    const tick = () => {
+      if (tok !== this.token) return;
+      const ct = a.currentTime;
+      let k = -1;
+      for (let i = local; i < t.start.length; i++) { if (t.start[i] <= ct) k = i; else break; }
+      if (k >= 0) this.onWord(p.start + k + (ct >= t.end[k] ? 1 : 0));
+      this.raf = requestAnimationFrame(tick);
+    };
+    this.raf = requestAnimationFrame(tick);
   }
 }

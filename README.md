@@ -43,7 +43,7 @@ Abre la URL que te indique (`localhost` permite usar el micrófono).
 
 1. Crea un proyecto gratis en <https://supabase.com>.
 2. **SQL Editor → New query** → pega y ejecuta `supabase/schema.sql`.
-3. Otra query → pega y ejecuta `supabase/seed.sql` (carga los 6 cuentos).
+3. Otra query → pega y ejecuta `supabase/seed.sql` (carga los 16 cuentos).
 4. **Project Settings → API**: copia *Project URL* y *anon public key* en `js/config.js`.
 5. **Authentication → URL Configuration**:
    - *Site URL*: `https://TU-USUARIO.github.io/TU-REPO/`
@@ -85,6 +85,29 @@ burbujas reloj boing fanfarria aplausos`.
 
 **Desde el código**: edita `js/seed-stories.js` y ejecuta `node scripts/generate-seed.mjs`
 para regenerar `supabase/seed.sql`.
+
+## Narración con voz natural
+
+Cada cuento incluido tiene su narración pregrabada con una voz neuronal suave
+(`es-CO-SalomeNeural`, más lenta y grave de lo normal para que suene a cuento de
+dormir) en `audio/<cuento>/`. El texto se resalta palabra a palabra con el audio.
+Los cuentos sin grabación usan la voz del dispositivo.
+
+Después de añadir o cambiar un cuento en `js/seed-stories.js`:
+
+```bash
+npm install          # la primera vez
+npm run audio        # graba sólo lo nuevo o modificado
+npm run seed         # regenera supabase/seed.sql
+```
+
+Otra voz: `VOICE=es-MX-DaliaNeural npm run audio -- --force`
+(otras: es-AR-ElenaNeural, es-ES-ElviraNeural, es-US-PalomaNeural…).
+Más lenta: `RATE=-20% npm run audio -- --force`.
+
+## Iconos
+
+`npm run icons` regenera los PNG de `icons/` (acceso directo en Android, iPhone y PC).
 
 ## Usar tus propios audios
 

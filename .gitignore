@@ -1,1 +1,7 @@
 node_modules/
+
+# Muestras de voz y claves: nunca al repositorio público
+*.m4a
+*.wav
+voz/
+.env

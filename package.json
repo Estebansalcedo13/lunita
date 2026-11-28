@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "seed": "node scripts/generate-seed.mjs",
-    "audio": "node scripts/generate-audio.mjs",
+    "audio": "node --env-file-if-exists=.env scripts/generate-audio.mjs",
+    "clone": "node --env-file-if-exists=.env scripts/clone-voice.mjs",
     "icons": "node scripts/generate-icons.mjs"
   },
   "devDependencies": {

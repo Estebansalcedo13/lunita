@@ -1,30 +1,75 @@
-// Graba la narración de cada cuento con una voz neuronal y guarda los tiempos
-// de cada palabra para sincronizar el resaltado y los efectos de sonido.
+// Graba la narración de cada cuento y guarda los tiempos de cada palabra para
+// sincronizar el resaltado y los efectos de sonido.
 //
-//   npm install            (una vez)
-//   npm run audio          genera sólo lo que falta o cambió
-//   npm run audio -- --force                 regenera todo
-//   npm run audio -- caperucita-roja         sólo ese cuento
-//   VOICE=es-MX-DaliaNeural npm run audio    otra voz
+// Motores:
+//   · ElevenLabs (tu voz clonada) — si .env tiene ELEVENLABS_API_KEY y ELEVENLABS_VOICE_ID
+//   · Edge (voz neuronal gratuita) — en otro caso
+//
+//   npm run audio                         genera lo que falta o cambió
+//   npm run audio -- --muestra            sólo un párrafo de prueba → voz/muestra.mp3
+//   npm run audio -- --force              regenera todo
+//   npm run audio -- caperucita-roja      sólo ese cuento
+//   ENGINE=edge VOICE=es-MX-DaliaNeural npm run audio -- --force
 //
 // Resultado: audio/<slug>/<n>.mp3 + audio/<slug>/timings.json
 import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { LOCAL_STORIES } from '../js/seed-stories.js';
 import { parseStory, normalize } from '../js/reader.js';
 
-// Voz cálida y pausada, tipo cuento para dormir.
-const VOICE = process.env.VOICE || 'es-CO-SalomeNeural';
-const PROSODY = { rate: process.env.RATE || '-14%', pitch: process.env.PITCH || '-4%' };
-
 const args = process.argv.slice(2);
 const force = args.includes('--force');
+const sample = args.includes('--muestra');
 const only = args.filter(a => !a.startsWith('--'));
 const ROOT = new URL('../audio/', import.meta.url);
+const r3 = n => Math.round(n * 1000) / 1000;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function synth(tts, text) {
-  return new Promise((resolve, reject) => {
-    const { audioStream, metadataStream } = tts.toStream(text, PROSODY);
+const EL_KEY = process.env.ELEVENLABS_API_KEY, EL_VOICE = process.env.ELEVENLABS_VOICE_ID;
+const ENGINE = process.env.ENGINE || (EL_KEY && EL_VOICE ? 'elevenlabs' : 'edge');
+
+// ── Motor ElevenLabs ─────────────────────────────────────────
+// Voz tranquila de cuento: estable, muy parecida al original y algo más lenta.
+const EL_SETTINGS = {
+  stability: Number(process.env.STABILITY || 0.6),
+  similarity_boost: Number(process.env.SIMILARITY || 0.9),
+  style: Number(process.env.STYLE || 0.15),
+  use_speaker_boost: true,
+  speed: Number(process.env.SPEED || 0.9),
+};
+const EL_MODEL = process.env.MODEL || 'eleven_multilingual_v2';
+
+async function elevenlabs(p, prevText, nextText) {
+  const url = `https://api.elevenlabs.io/v1/text-to-speech/${EL_VOICE}/with-timestamps?output_format=mp3_44100_64`;
+  const body = { text: p.plain, model_id: EL_MODEL, voice_settings: EL_SETTINGS, language_code: 'es' };
+  if (prevText) body.previous_text = prevText; // da continuidad a la entonación entre párrafos
+  if (nextText) body.next_text = nextText;
+  const res = await fetch(url, { method: 'POST', headers: { 'xi-api-key': EL_KEY, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`ElevenLabs ${res.status}: ${JSON.stringify(data.detail || data)}`);
+  const a = data.alignment, cs = a.character_start_times_seconds, ce = a.character_end_times_seconds;
+  // Los tiempos vienen por carácter del texto enviado: cada palabra va de su
+  // primer a su último carácter.
+  const start = [], end = [];
+  for (const w of p.words) {
+    const i0 = Math.min(w.char, cs.length - 1), i1 = Math.min(w.char + w.text.length - 1, ce.length - 1);
+    start.push(r3(cs[i0])); end.push(r3(ce[i1]));
+  }
+  return { audio: Buffer.from(data.audio_base64, 'base64'), start, end };
+}
+
+// ── Motor Edge (gratuito) ────────────────────────────────────
+const EDGE_VOICE = process.env.VOICE || 'es-CO-SalomeNeural';
+const PROSODY = { rate: process.env.RATE || '-14%', pitch: process.env.PITCH || '-4%' };
+let edgeTts = null;
+
+async function edge(p) {
+  if (!edgeTts) {
+    const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
+    edgeTts = new MsEdgeTTS();
+    await edgeTts.setMetadata(EDGE_VOICE, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, { wordBoundaryEnabled: true });
+  }
+  const { audio, bounds } = await new Promise((resolve, reject) => {
+    const { audioStream, metadataStream } = edgeTts.toStream(p.plain, PROSODY);
     const chunks = []; let meta = '';
     audioStream.on('data', d => chunks.push(d));
     metadataStream?.on('data', d => { meta += d.toString(); });
@@ -37,10 +82,11 @@ function synth(tts, text) {
       resolve({ audio: Buffer.concat(chunks), bounds });
     });
   });
+  return { audio, ...alignBounds(p.words, bounds) };
 }
 
-// Empareja las palabras que devuelve la voz con las del párrafo.
-function align(words, bounds) {
+// Empareja las palabras que devuelve Edge con las del párrafo.
+function alignBounds(words, bounds) {
   const start = new Array(words.length).fill(null), end = new Array(words.length).fill(null);
   let j = 0;
   for (const b of bounds) {
@@ -55,17 +101,41 @@ function align(words, bounds) {
       }
     }
   }
-  // Rellena huecos (signos sueltos, palabras no reconocidas) con el vecino.
   for (let k = 0; k < words.length; k++) {
     if (start[k] === null) start[k] = k ? end[k - 1] : 0;
     if (end[k] === null) end[k] = start[k];
   }
   return { start: start.map(r3), end: end.map(r3) };
 }
-const r3 = n => Math.round(n * 1000) / 1000;
 
-const tts = new MsEdgeTTS();
-await tts.setMetadata(VOICE, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, { wordBoundaryEnabled: true });
+// ── Principal ────────────────────────────────────────────────
+const voiceId = ENGINE === 'elevenlabs' ? `elevenlabs:${EL_VOICE}` : EDGE_VOICE;
+const settings = ENGINE === 'elevenlabs' ? { EL_MODEL, EL_SETTINGS } : PROSODY;
+console.log(`Motor: ${ENGINE} · voz: ${voiceId}`);
+
+async function synth(p, prev, next) {
+  for (let tries = 1; ; tries++) {
+    try {
+      const r = ENGINE === 'elevenlabs' ? await elevenlabs(p, prev, next) : await edge(p);
+      if (!r.audio.length) throw new Error('audio vacío');
+      return r;
+    } catch (e) {
+      if (tries >= 3 || /\b(401|402|403|422)\b/.test(e.message)) throw e; // errores de cuenta/cuota: no reintentar
+      await sleep(2000 * tries);
+    }
+  }
+}
+
+if (sample) {
+  const story = LOCAL_STORIES.find(s => s.slug === (only[0] || 'bruno-no-quiere-dormir'));
+  const p = parseStory(story.content).paras[0];
+  const r = await synth(p);
+  mkdirSync(new URL('../voz/', import.meta.url), { recursive: true });
+  writeFileSync(new URL('../voz/muestra.mp3', import.meta.url), r.audio);
+  console.log('Muestra lista: voz/muestra.mp3');
+  edgeTts?.close();
+  process.exit(0);
+}
 
 for (const story of LOCAL_STORIES) {
   if (only.length && !only.includes(story.slug)) continue;
@@ -73,30 +143,29 @@ for (const story of LOCAL_STORIES) {
   const timingsFile = new URL('timings.json', dir);
   const model = parseStory(story.content);
   const texts = model.paras.map(p => p.plain);
-  const signature = JSON.stringify({ VOICE, PROSODY, texts });
+  const signature = JSON.stringify({ voiceId, settings, texts });
 
   if (!force && existsSync(timingsFile)) {
     const prev = JSON.parse(readFileSync(timingsFile, 'utf8'));
     if (prev.signature === signature) { console.log(`✓ ${story.slug} (sin cambios)`); continue; }
   }
 
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
+  // Se graba en una carpeta temporal: si algo falla, el audio anterior queda intacto.
+  const tmp = new URL(`${story.slug}.tmp/`, ROOT);
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp, { recursive: true });
   const paras = [];
   for (let i = 0; i < model.paras.length; i++) {
-    const p = model.paras[i];
-    let res, tries = 0;
-    while (true) {
-      try { res = await synth(tts, texts[i]); if (res.audio.length) break; throw new Error('audio vacío'); }
-      catch (e) { if (++tries >= 3) throw e; await new Promise(r => setTimeout(r, 1500)); }
-    }
-    writeFileSync(new URL(`${i}.mp3`, dir), res.audio);
-    paras.push({ file: `${i}.mp3`, ...align(p.words, res.bounds) });
+    const r = await synth(model.paras[i], texts[i - 1], texts[i + 1]);
+    writeFileSync(new URL(`${i}.mp3`, tmp), r.audio);
+    paras.push({ file: `${i}.mp3`, start: r.start, end: r.end });
     process.stdout.write('.');
   }
-  writeFileSync(timingsFile, JSON.stringify({ voice: VOICE, signature, paras }));
+  writeFileSync(new URL('timings.json', tmp), JSON.stringify({ voice: voiceId, signature, paras }));
+  rmSync(dir, { recursive: true, force: true });
+  (await import('node:fs')).renameSync(tmp, dir);
   console.log(` ✓ ${story.slug} (${paras.length} párrafos)`);
 }
 
-tts.close();
+edgeTts?.close();
 console.log('Listo. Narraciones en /audio');

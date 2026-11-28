@@ -25,7 +25,11 @@ const r3 = n => Math.round(n * 1000) / 1000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const EL_KEY = process.env.ELEVENLABS_API_KEY, EL_VOICE = process.env.ELEVENLABS_VOICE_ID;
-const ENGINE = process.env.ENGINE || (EL_KEY && EL_VOICE ? 'elevenlabs' : 'edge');
+const VENV_PY = ['../.venv-voz/Scripts/python.exe', '../.venv-voz/bin/python']
+  .map(p => new URL(p, import.meta.url)).find(u => existsSync(u));
+const HAS_REFS = existsSync(new URL('../voz/ref/', import.meta.url));
+const ENGINE = process.env.ENGINE ||
+  (EL_KEY && EL_VOICE ? 'elevenlabs' : VENV_PY && HAS_REFS ? 'local' : 'edge');
 
 // ── Motor ElevenLabs ─────────────────────────────────────────
 // Voz tranquila de cuento: estable, muy parecida al original y algo más lenta.
@@ -108,10 +112,70 @@ function alignBounds(words, bounds) {
   return { start: start.map(r3), end: end.map(r3) };
 }
 
+// ── Motor local (XTTS-v2 + Whisper, ver scripts/voz_local.py) ──
+// Python procesa todos los párrafos de una vez (cargar el modelo tarda).
+async function runLocal(jobs) {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const jobsFile = fileURLToPath(new URL('../voz/trabajos.json', import.meta.url));
+  mkdirSync(new URL('../voz/', import.meta.url), { recursive: true });
+  writeFileSync(jobsFile, JSON.stringify(jobs.map(j => ({ text: j.text, out: fileURLToPath(j.out) }))));
+  const r = spawnSync(fileURLToPath(VENV_PY), [fileURLToPath(new URL('./voz_local.py', import.meta.url)), jobsFile], { stdio: 'inherit' });
+  if (r.status !== 0) throw new Error('voz_local.py falló');
+}
+
+function localResult(p, out) {
+  const words = JSON.parse(readFileSync(new URL(out.href + '.words.json'), 'utf8'));
+  rmSync(new URL(out.href + '.words.json'));
+  return alignBounds(p.words, words.map(w => ({ start: w.s, end: w.e, norm: normalize(w.w) })));
+}
+
 // ── Principal ────────────────────────────────────────────────
-const voiceId = ENGINE === 'elevenlabs' ? `elevenlabs:${EL_VOICE}` : EDGE_VOICE;
-const settings = ENGINE === 'elevenlabs' ? { EL_MODEL, EL_SETTINGS } : PROSODY;
+const voiceId = ENGINE === 'elevenlabs' ? `elevenlabs:${EL_VOICE}` : ENGINE === 'local' ? 'local:xtts-v2' : EDGE_VOICE;
+const settings = ENGINE === 'elevenlabs' ? { EL_MODEL, EL_SETTINGS }
+  : ENGINE === 'local' ? { speed: process.env.SPEED || '0.92', temp: process.env.TEMPERATURE || '0.6' } : PROSODY;
 console.log(`Motor: ${ENGINE} · voz: ${voiceId}`);
+
+if (ENGINE === 'local') {
+  const todo = []; // { story, model, tmp }
+  if (sample) {
+    const story = LOCAL_STORIES.find(s => s.slug === (only[0] || 'bruno-no-quiere-dormir'));
+    const p = parseStory(story.content).paras[0];
+    const out = new URL('../voz/muestra', import.meta.url);
+    await runLocal([{ text: p.plain, out }]);
+    rmSync(new URL(out.href + '.words.json'), { force: true });
+    console.log('Muestra lista: voz/muestra.mp3');
+    process.exit(0);
+  }
+  const jobs = [];
+  for (const story of LOCAL_STORIES) {
+    if (only.length && !only.includes(story.slug)) continue;
+    const model = parseStory(story.content);
+    const texts = model.paras.map(p => p.plain);
+    const signature = JSON.stringify({ voiceId, settings, texts });
+    const timingsFile = new URL(`${story.slug}/timings.json`, ROOT);
+    if (!force && existsSync(timingsFile) && JSON.parse(readFileSync(timingsFile, 'utf8')).signature === signature) {
+      console.log(`✓ ${story.slug} (sin cambios)`); continue;
+    }
+    const tmp = new URL(`${story.slug}.tmp/`, ROOT);
+    if (force) rmSync(tmp, { recursive: true, force: true }); // si no, se reanuda lo ya grabado
+    mkdirSync(tmp, { recursive: true });
+    model.paras.forEach((p, i) => jobs.push({ text: p.plain, out: new URL(`${i}`, tmp) }));
+    todo.push({ story, model, tmp, signature });
+  }
+  if (jobs.length) await runLocal(jobs);
+  const { renameSync } = await import('node:fs');
+  for (const { story, model, tmp, signature } of todo) {
+    const paras = model.paras.map((p, i) => ({ file: `${i}.mp3`, ...localResult(p, new URL(`${i}`, tmp)) }));
+    writeFileSync(new URL('timings.json', tmp), JSON.stringify({ voice: voiceId, signature, paras }));
+    const dir = new URL(`${story.slug}/`, ROOT);
+    rmSync(dir, { recursive: true, force: true });
+    renameSync(tmp, dir);
+    console.log(`✓ ${story.slug}`);
+  }
+  console.log('Listo. Narraciones en /audio');
+  process.exit(0);
+}
 
 async function synth(p, prev, next) {
   for (let tries = 1; ; tries++) {

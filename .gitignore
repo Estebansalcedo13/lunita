@@ -5,3 +5,6 @@ node_modules/
 *.wav
 voz/
 .env
+.venv-voz/
+__pycache__/
+audio/*.tmp/

@@ -1,0 +1,15 @@
+{
+  "name": "Lunita · Cuentos con sonidos",
+  "short_name": "Lunita",
+  "description": "Cuentos infantiles interactivos: lee en voz alta y la historia cobra vida con sonidos.",
+  "lang": "es",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fff8ef",
+  "theme_color": "#2b2a5c",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

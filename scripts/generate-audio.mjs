@@ -163,9 +163,13 @@ if (ENGINE === 'local') {
     model.paras.forEach((p, i) => jobs.push({ text: p.plain, out: new URL(`${i}`, tmp) }));
     todo.push({ story, model, tmp, signature });
   }
-  if (jobs.length) await runLocal(jobs);
+  // --finalizar: no graba nada, sólo publica los cuentos que ya están completos.
+  const finalizeOnly = args.includes('--finalizar');
+  if (jobs.length && !finalizeOnly) await runLocal(jobs);
   const { renameSync } = await import('node:fs');
   for (const { story, model, tmp, signature } of todo) {
+    const ready = model.paras.every((_, i) => existsSync(new URL(`${i}.words.json`, tmp)));
+    if (!ready) { console.log(`… ${story.slug} (incompleto, se queda pendiente)`); continue; }
     const paras = model.paras.map((p, i) => ({ file: `${i}.mp3`, ...localResult(p, new URL(`${i}`, tmp)) }));
     writeFileSync(new URL('timings.json', tmp), JSON.stringify({ voice: voiceId, signature, paras }));
     const dir = new URL(`${story.slug}/`, ROOT);

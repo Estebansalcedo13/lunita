@@ -133,7 +133,7 @@ function localResult(p, out) {
 // ── Principal ────────────────────────────────────────────────
 const voiceId = ENGINE === 'elevenlabs' ? `elevenlabs:${EL_VOICE}` : ENGINE === 'local' ? 'local:xtts-v2' : EDGE_VOICE;
 const settings = ENGINE === 'elevenlabs' ? { EL_MODEL, EL_SETTINGS }
-  : ENGINE === 'local' ? { speed: process.env.SPEED || '0.92', temp: process.env.TEMPERATURE || '0.6' } : PROSODY;
+  : ENGINE === 'local' ? { v: 2, speed: process.env.SPEED || '1.0', temp: process.env.TEMPERATURE || '0.55' } : PROSODY;
 console.log(`Motor: ${ENGINE} · voz: ${voiceId}`);
 
 if (ENGINE === 'local') {
